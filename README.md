@@ -436,6 +436,74 @@ that position one frame later. And a path is the tracker's claim, drawn: where a
 track hops between two embers of a shower (see "If the tags miss firebrands"), the
 line zigzags from one streak to the other. Contact sheets cannot show that; this can.
 
+### Checking the IDs, one ember at a time
+
+The overlay above draws every ember at once, which answers "how busy was this
+clip" and not "is THIS ember one ember". That second question decides whether any
+saltation number is worth having: if a hopping ember comes out as three IDs, every
+hop length is measured from the wrong pieces, and if two embers in a shower come
+out as one ID, so is every number taken from it. `id_browser.py` puts one ID on
+screen at a time, its whole path, cropped and magnified so a 7 px ember is
+actually visible on a 4K frame:
+
+```bash
+python3 id_browser.py --clip clip5                 # the hops, emptiest sky first
+python3 id_browser.py --clip clip5 --sort suspect  # the doubtful joins first
+python3 id_browser.py --clip clip5 --by track      # one unbroken track at a time
+python3 id_browser.py --clip clip5 --export 40     # no window: 40 stills, for Cloud Shell
+```
+
+It runs on tags already made — no model, no GPU, no job — and rebuilds the
+trajectories in memory with the tag stage's own rules, so it works on any tag set,
+including the ones in the bucket whose `detections.csv` never got a
+`trajectory_id` column.
+
+| key | what it does |
+|---|---|
+| `n` `p` | next / previous ember, `N` `P` for the next one with no verdict |
+| `x` | jump to the next **contact** and zoom in: the join being judged |
+| `space` | play this ember through its own frames |
+| `o` | other embers' detections nearby, in grey — what a path that hops between neighbours shows up against |
+| `w` | the whole path, or only as far as the current frame |
+| `1` `2` `3` `4` | good / split / merged / unsure, written at once |
+
+The verdicts go to `work/idcheck/<clip>_<by>.csv`. That file is the point of the
+tool: it is the first ground truth the project has about **identity** rather than
+detection, and it is what would turn "the IDs look about right" into a number.
+
+Sorting by `suspect` uses `firebrand/idcheck.py`, which scores every join on how
+doubtful it is — how many rival rises it was chosen from, how much of the distance
+gate it used, the restitution (speed out / speed in: a bounce loses energy) and
+the step in brightness. The score is the **worst** of those flags, not their
+average, so one damning flag survives three innocent ones. It is a triage order
+and not a probability: nothing in it has been checked against ground truth, which
+is what the verdict file is for.
+
+### Does a bouncing ember stay one ID?
+
+Real footage cannot answer that — there is no ground truth for identity on it.
+Synthetic footage can: `synth.SaltationSim` keeps a particle's ID through every
+ground contact, so a generated clip knows which pieces belong together.
+
+```bash
+python3 tests/benchmark.py --saltation          # 3 seeds, both levels
+```
+
+Two levels. **Rules only** cuts each true ember at its own contacts, as a perfect
+tracker would, and runs the joiner on the pieces, so nothing but the join rules can
+be blamed for a miss — and the output names the rule that rejected each one.
+**End to end** detects, tracks and then joins, scoring the same metric over tracks
+and over trajectories so the gain from joining is visible.
+
+What it says today (finding 17): the joiner rejoins **28% of bounces at precision
+1.00**, and 0 of 114 trajectories mix two embers. Joining is safe and far too timid.
+Almost every miss is the vertical rule, because saltation is shallow hopping and
+`min_vertical` asks a bounce to be steeper than 11.5 degrees.
+
+What it cannot see: its embers bounce until they fade and never come to rest, so a
+join onto something stationary — the failure finding 16 found on real footage —
+cannot happen here. A good score is necessary, not sufficient.
+
 ### Tagging firebrands by hand
 
 `tag_tool.py` is a small window for drawing tight rotated rectangles round
@@ -1162,18 +1230,22 @@ firebrand/
   negatives.py  firebrand-free footage: negatives.txt, sampling, held-out split, check
   reallabels.py real firebrands as labels: verified tracks + reviewed tags
   pathoverlay.py every firebrand's whole path, drawn on the video
+  idcheck.py    how doubtful each hop join is, so the worst can be looked at first
 make_mask.py     click-to-draw exclusion mask editor
 path_overlay.py  overlay video with whole paths, from tags already made
+id_browser.py    one ID at a time, its whole path: are the IDs one ember each?
 run_pipeline.py  CLI for stages 1-3, one clip
 run_all.py       every stage, resumable, shardable -- what Batch jobs run
 batch_entry.py   container entrypoint: bucket paths, logs, hardware record
 evaluate_tags.py tagged real clips vs your verified tracks: recall, precision
 suggest_negatives.py proposes firebrand-free stretches for work/negatives.txt
-tests/benchmark.py   end-to-end benchmark and ablation
+tests/benchmark.py   end-to-end benchmark, ablation, and --saltation (identity through bounces)
 tests/smoke_train.py torch path check, including resume (the `smoke` step)
 tests/test_negatives.py  sampling of firebrand-free footage (seconds, no video)
 tests/test_reallabels.py training on real firebrands (seconds, no video)
 tests/test_pathoverlay.py whole-path overlay (seconds, no footage)
+tests/test_idcheck.py    join diagnostics (seconds, no footage)
+tests/test_id_browser.py which IDs are offered, and the verdict file (seconds)
 
 Cloud Batch (the lab's gcp-example workflow)
 .env.example             project, bucket, region, machines (copy to .env)

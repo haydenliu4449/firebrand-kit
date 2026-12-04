@@ -551,6 +551,120 @@ same verified classical tracks and the same hand `reject.txt` files; only the ta
   11-20 ones. Only `threshold` (0.8 vs 0.6) distinguishes them. Write the run name or
   image digest into `done.json` instead.
 
+**16. (2026-12-03) Checking IDs one at a time, and what the first look found: 8.5% of
+hop joins attach a falling ember to something that is not moving.**
+`id_browser.py` shows one ID at a time with its whole path, cropped and magnified,
+the contacts marked, and the neighbouring traffic in grey; `x` jumps to a contact,
+`1`-`4` record a verdict to `work/idcheck/<clip>_<by>.csv`. The overlay of finding 13
+draws every ember at once, which cannot answer "is this ONE ember" — the question
+every saltation number depends on. `firebrand/idcheck.py` scores each join so the
+doubtful ones come first; the score is the worst of its flags, not their average,
+because averaging buries the damning ones (the example below averages to 0.17 and
+maxes to 0.83).
+- Scored all 1,380 accepted joins in the current tags (the 11-07 set, all 10 clips).
+  That count matches the 1,380 contacts already recorded for this tag set, so the
+  in-memory rebuild reproduces what the tag job wrote.
+- **8.5% of joins give a "rise" slower than 1.5 px/frame at 1920** — the ember is
+  not rising, it has stopped. Worst clips: clip5 23.1%, clip8 19.0%, clip11 12.5%,
+  clip7 10.3%; clip9 0%.
+- Restitution (speed out / speed in) median 0.494, but **21.6% below 0.2** and the
+  90th percentile 0.999, i.e. about a tenth of "bounces" leave as fast as they
+  arrived or faster (max 1.669). Energy from nowhere. Caveat: an end velocity comes
+  from two points, so a short track's speed is noisy; the near-zero tail is not,
+  because a stationary speck stays stationary over four frames.
+- **16.7% of joins were chosen from more than one candidate rise**, and 14.4% used
+  over 80% of the distance gate. The first figure is an independent measure of what
+  finding 9 estimated at 10-15% of clip5's tracks by another route, and agrees.
+- The case that found it: clip5 trajectory 1111, tracks 2185 + 5476. The fall is
+  32 px/frame, L=34, flux 16,672; the "rise" is 1.12 px/frame, L=3, flux 1,759,
+  drifting 1 px right and half a pixel up over four frames. Restitution 0.035.
+- **Why the rules let it through:** `min_vertical` asks that a rise move up by a
+  fraction (0.2) of ITS OWN speed. A speck whose whole speed is 1.1 px/frame clears
+  that with half a pixel. The rule screens out embers travelling fast and level —
+  which is what finding 11 built it for — and does nothing about embers barely
+  moving at all. There is no absolute floor.
+- Not fixed here, deliberately: an absolute floor on the rise (say 1 px/frame at
+  1920), or a restitution floor, or refusing to join to a track that `resting.py`
+  would call a resting ember, would each change every trajectory number in the
+  project. Decide the rule first, then re-run everything that depends on it.
+- NOT verified: whether a join flagged as doubtful is in fact wrong. The score is a
+  triage order with no ground truth behind it. The verdict file is what would give
+  it some; nothing has been judged yet.
+
+**17. (2026-12-03) Identity through bounces, measured where the answer is known: the
+joiner is right when it acts and acts far too rarely — it rejoins 28% of bounces.**
+`tests/benchmark.py --saltation`. `synth.SaltationSim` keeps a particle's id through
+every ground contact, so a synthetic clip knows what the tags cannot. Two levels, 3
+seeds, 50 frames at 960 px.
+- **Rules only** (each true ember cut at its own contacts, as a perfect tracker would,
+  then the joiner run on the pieces — so nothing but the join rules can be blamed):
+  **27 of 95 bounces rejoined, recall 0.28, precision 1.00.** Only 4 of 28 bouncing
+  embers come out as one trajectory. **0 of 114 trajectories mix two embers.**
+- Why the 68 misses: `fall_not_down` 52, `rise_not_up` 14, `rise_too_fast` 2. So it is
+  the vertical rule, almost alone.
+- The reason is geometric: the simulator's bounces are SHALLOW. Median fall 7 degrees
+  below the horizon, and `min_vertical = 0.2` demands more than 11.5 degrees. 58% of
+  falls and 71% of rises fail it. Saltation is shallow hopping by definition, so the
+  rule is rejecting the thing the project is trying to measure.
+- **End to end** (detect -> track -> join, same seeds): joining helps and costs nothing
+  in identity — track recall 0.71 -> 0.81, fragmentation 1.30 -> 1.14, about 22 tracks
+  becoming 18 trajectories, id switches 0 or 1 throughout.
+- **Finding 16 and this one are the same parameter failing in opposite directions.**
+  `min_vertical` is a ratio to the ember's OWN speed, so it is strict on fast embers
+  (rejecting 72% of genuine shallow bounces here) and permissive on slow ones (letting
+  a stationary speck pass as a rise, 8.5% of real joins). That is backwards. The shape
+  that fixes both is an absolute floor on vertical speed, with little or no ratio term.
+  Still not changed: it moves every trajectory number in the project.
+- Checked, because it would have faked the result: that cutting the pieces with the
+  contact frame ENDING the descent does not itself create the misses. All 33 contact
+  frames of seed 1 sit below the previous frame, i.e. still descending, so the descent
+  pieces really do descend.
+- Caveats. The simulator is uncalibrated image space with its own priors (gravity
+  0.9 px/frame^2, restitution 0.25-0.6), so "7 degrees" is ITS saltation, not the
+  camera's; what carries over is the mechanism, not the angle. Its embers bounce until
+  they fade or leave frame and never come to rest, so finding 16's failure cannot
+  occur here. A good score here would be necessary, not sufficient.
+
+**18. (2026-12-03) An absolute floor on the vertical rule beats the ratio on both axes
+at once — but it changes nothing end to end, because two thirds of bounces are never
+detected at all.** `TrajConfig.min_vertical_px` added (px/frame at 1920, **default 0.0 =
+off**, so nothing in the project moves until someone decides to turn it on); both tests
+are applied when both are set. Swept against synthetic ground truth and against the
+1,380 real joins.
+- Synthetic, rules only (join recall / precision, 3 seeds): share 0.2 today **0.28** /
+  1.00; floor 0.25 px **0.48**; 0.5 px **0.47**; 1.0 px **0.40**; 1.5 px **0.35**;
+  2.0 px **0.34**; no vertical rule at all **0.64**. Precision stays 1.00 and mixed
+  trajectories stay 0 at every setting.
+- Real footage, joins that attach a fall to a rise moving under 1.5 px/frame at 1920
+  (finding 16's pathology): today **117 of 1,380 (8.5%)**; floor 0.5 px 60 (3.4%);
+  **floor 1.0 px 13 (1.0%)** with the join count almost unchanged at 1,335; floor 1.5 px
+  **0**, at 1,069 joins. The finding-16 case itself (clip5 tracks 2185 -> 5476) is
+  refused from floor 0.5 px upward.
+- So every pure floor from 0.25 to 2.0 px **dominates the present rule on both axes**:
+  more true bounces rejoined where truth is known, fewer impossible joins on real
+  footage. That is unusual and it is the argument for the change.
+- **And yet, end to end on synthetic clips it makes no difference at all**: 14 joins
+  made, recall 0.81, fragmentation 1.14, identical under every setting including no
+  vertical rule. The reason, measured over 104 true bounces: the tracker already keeps
+  the ember through **22.1%** of them in one track; **13.5%** split into two tracks and
+  need a join — and the joiner already makes all 14 of those; **64.4% are not detected
+  on either side of the bounce.**
+- **The ceiling on saltation identity is detection at ground level, not the join rules.**
+  Tuning the joiner cleans up false joins (worth doing, see above) but cannot recover
+  bounces nothing saw. This agrees with what the notes already say is the main miss —
+  faint long streaks — and says where effort should go.
+- Caveats. The 64% is the simulator's detectability at 960 px with its own brightness
+  priors, not the camera's; the direction is what carries. The real-side metric counts a
+  physically impossible join, which is a proxy for wrongness, not ground truth. And
+  `restitution < 0.2` sits at 19-21% under every setting, so the floor does not touch
+  that; it is probably two-point velocity noise and wants its own look.
+- **Decided the same day: left OFF** (`min_vertical_px = 0.0`), so every trajectory
+  number in the project still stands. The floor is a real cleanup of false joins, but it
+  recovers no bounces end to end, and adopting it would mean restating findings 11-13 for
+  a gain that ground-level detection work dwarfs. Turning it on later costs only a local
+  `trajectories.py` rerun — no job, since tracks are untouched — so the experiment stays
+  cheap to revisit once detection at the ground improves.
+
 ## Pipeline (as implemented in firebrand-kit)
 
 0. Decode with `ffmpeg -vsync 0`; audit for DVR-padded duplicate frames (a 0.5

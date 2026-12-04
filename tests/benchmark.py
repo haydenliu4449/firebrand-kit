@@ -5,8 +5,9 @@ This is the pipeline's regression test AND its ablation study. Run it after any
 change to detect.py or track.py -- the numbers below are what the shipped
 defaults produce, and a change that moves them should be deliberate.
 
-    python tests/benchmark.py            # defaults
-    python tests/benchmark.py --ablate   # also run the ablation table
+    python tests/benchmark.py              # defaults
+    python tests/benchmark.py --ablate     # also run the ablation table
+    python tests/benchmark.py --saltation  # identity through bounces: one ember, one id?
 
 Why synthetic: real firebrand footage has no ground truth, so there is no
 honest way to measure recall on it. Compositing onto a real background frame
@@ -29,6 +30,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from firebrand import Config, frames as F, detect as D, track as T, synth as S, evaluate as E  # noqa: E402
+from firebrand import idcheck as IC, trajectory as TJ  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -145,13 +147,108 @@ def channel_sweep(width=960, n_frames=45):
     print("  the ground, and ground contact is the saltation event itself.")
 
 
+def saltation(seeds=(1, 2, 3), n_frames=50, width=960, end_to_end=True):
+    """Does a bouncing ember come back as ONE id? The question the tags cannot
+    answer, asked where the answer is known.
+
+    The simulator keeps a particle's id through every ground contact, so for a
+    synthetic clip we know which pieces belong together. Two levels:
+
+      RULES ONLY -- cut each true ember at its own contacts, as a perfect
+        tracker would, and run the joiner on that. Nothing but the join rules
+        can be blamed for what it misses, and `misses` says which rule.
+      END TO END -- detect, track, then join, scored the way finding 11 did it:
+        the same metric over tracks and then over trajectories, so the gain
+        from joining is visible.
+
+    What it cannot see: these embers bounce until they fade or leave frame and
+    never come to rest, so a join onto something stationary (finding 16) cannot
+    happen here.
+    """
+    print(f"\nsaltation identity -- rules only, on perfectly tracked pieces "
+          f"({len(seeds)} seed(s))\n")
+    tot = {k: 0 for k in ("true_joins", "made", "correct", "embers_bouncing",
+                          "embers_whole", "trajectories", "mixed")}
+    misses = {r: 0 for r in IC.MISS_REASONS}
+    for seed in seeds:
+        cfg, frames, gt = make_bench(width, n_frames, seed=seed)
+        s = IC.score_rules(gt, scale=frames[0].shape[1] / 1920.0)
+        for k in tot:
+            tot[k] += s[k]
+        for r, v in s["misses"].items():
+            misses[r] += v
+        print(f"  seed {seed}: {s['correct']:3d}/{s['true_joins']:3d} bounces rejoined "
+              f"(recall {s['join_recall']:.2f}, precision {s['join_precision']:.2f}), "
+              f"embers whole {s['embers_whole']}/{s['embers_bouncing']}, "
+              f"mixed {s['mixed']}/{s['trajectories']}")
+    rec = tot["correct"] / tot["true_joins"] if tot["true_joins"] else float("nan")
+    pre = tot["correct"] / tot["made"] if tot["made"] else float("nan")
+    whole = tot["embers_whole"] / tot["embers_bouncing"] if tot["embers_bouncing"] else float("nan")
+    print(f"  TOTAL    {tot['correct']:3d}/{tot['true_joins']:3d} "
+          f"(recall {rec:.2f}, precision {pre:.2f}), "
+          f"embers whole {tot['embers_whole']}/{tot['embers_bouncing']} ({whole:.2f}), "
+          f"mixed {tot['mixed']}/{tot['trajectories']}")
+    print("  why the misses: "
+          + ", ".join(f"{r} {v}" for r, v in misses.items() if v) or "  none")
+
+    if not end_to_end:
+        return dict(rules=dict(tot, join_recall=rec, join_precision=pre, misses=misses))
+
+    print(f"\nsaltation identity -- end to end, detect then track then join "
+          f"({len(seeds)} seed(s))\n")
+    rows = []
+    for seed in seeds:
+        cfg, frames, gt = make_bench(width, n_frames, seed=seed)
+        c = Config()
+        c.detect.__dict__.update(cfg.detect.__dict__)
+        c.track.__dict__.update(cfg.track.__dict__)
+        dets = D.detect_source(F.ArraySource(frames), c.detect)
+        gtf = E.filter_gt(gt, min_L=c.detect.min_length, min_peak_srgb=25.0)
+        acc = T.accept(T.link(dets, c.track, step_ratio=T.estimate_step_ratio(dets, c.track)),
+                       c.track)
+        scale = frames[0].shape[1] / 1920.0
+        trows, traj_of = TJ.build(acc, None, TJ.TrajConfig(), scale=scale)
+        by_id = {t.id: t for t in acc}
+        joined = [T.Track(r["trajectory_id"],
+                          sorted((d for i in str(r["track_ids"]).split()
+                                  for d in by_id[int(i)].dets), key=lambda d: d.frame))
+                  for r in trows]
+        a, b = E.track_metrics(acc, gtf, 6.0), E.track_metrics(joined, gtf, 6.0)
+        rows.append((a, b))
+        print(f"  seed {seed}: as tracks       recall {a['track_recall']:.2f} "
+              f"frag {a['fragmentation']:.2f} idsw {a['id_switches']} ({a['pred_tracks']} of them)")
+        print(f"          as trajectories  recall {b['track_recall']:.2f} "
+              f"frag {b['fragmentation']:.2f} idsw {b['id_switches']} ({b['pred_tracks']} of them)")
+    mean = lambda k, i: float(np.mean([r[i][k] for r in rows]))  # noqa: E731
+    print(f"  TOTAL   as tracks       recall {mean('track_recall', 0):.2f} "
+          f"frag {mean('fragmentation', 0):.2f}")
+    print(f"          as trajectories  recall {mean('track_recall', 1):.2f} "
+          f"frag {mean('fragmentation', 1):.2f}")
+    print("\nWhat to read from this:")
+    print("  * join PRECISION near 1.0 means the joins it makes are right; the")
+    print("    number to worry about is recall -- bounces it never joined, which")
+    print("    leave one ember split across several ids.")
+    print("  * 'why the misses' is the actionable line. A rule dominating it is")
+    print("    the rule to change, and these embers bounce shallow on purpose.")
+    print("  * fragmentation should FALL from tracks to trajectories: that is the")
+    print("    joining doing its job. Recall should rise and idsw should not.")
+    return dict(rules=dict(tot, join_recall=rec, join_precision=pre, misses=misses),
+                end_to_end=rows)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ablate", action="store_true")
     ap.add_argument("--channels", action="store_true")
+    ap.add_argument("--saltation", action="store_true",
+                    help="identity through bounces: does one ember stay one id?")
+    ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--frames", type=int, default=50)
     ap.add_argument("--width", type=int, default=960)
     args = ap.parse_args()
+
+    if args.saltation:
+        return saltation(tuple(range(1, args.seeds + 1)), args.frames, args.width)
 
     cfg, frames, gt = make_bench(args.width, args.frames)
     n_gt = sum(len(g) for g in gt)

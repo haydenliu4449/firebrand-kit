@@ -45,13 +45,14 @@ detection, tracking, negatives or training.
 ## Commands
 | what | command |
 |---|---|
-| unit tests (seconds, no torch) | `python3 tests/test_negatives.py && python3 tests/test_reallabels.py && python3 tests/test_detect.py && python3 tests/test_resting.py && python3 tests/test_tiles.py && python3 tests/test_track.py && python3 tests/test_trajectory.py && python3 tests/test_calibration.py && python3 tests/test_tag_tool.py && python3 tests/test_pathoverlay.py` |
-| tracker benchmark (~10 s) | `python3 tests/benchmark.py` (`--ablate` for ablations) |
+| unit tests (seconds, no torch) | `python3 tests/test_negatives.py && python3 tests/test_reallabels.py && python3 tests/test_detect.py && python3 tests/test_resting.py && python3 tests/test_tiles.py && python3 tests/test_track.py && python3 tests/test_trajectory.py && python3 tests/test_calibration.py && python3 tests/test_tag_tool.py && python3 tests/test_pathoverlay.py && python3 tests/test_idcheck.py && python3 tests/test_id_browser.py` |
+| tracker benchmark (~10 s) | `python3 tests/benchmark.py` (`--ablate` for ablations, `--saltation` for identity through bounces) |
 | submit a step | `bash scripts/04-submit_job.sh <smoke\|detect\|tiles\|train\|tag> [-- run_all.py args]` |
 | job state / logs | `bash scripts/06-jobs.sh [list\|running\|status JOB\|logs JOB\|log JOB N]` |
 | pull results | `bash scripts/05-gcs_sync.sh <review\|results\|tags\|logs>` (`tags --video` = big overlays) |
 | upload clips, negclips, masks, negatives.txt, reject.txt | `bash scripts/03-upload_inputs.sh` |
 | score tags against verified tracks | `python3 evaluate_tags.py [--heldout] [--no-sheets]` |
+| check IDs by eye, one ember at a time | `python3 id_browser.py --clip clip5 [--sort suspect] [--export N]` |
 
 Torch code (`train.py`, `infer.py`, `model.py`) can only run on Batch; the
 `smoke` job (~5 min, ~$0.10) exercises it. If `evaluate_tags.py` lacks
@@ -106,11 +107,13 @@ modules: `pip3 install --user opencv-python-headless scipy pandas`.
   `dataset`, `model`, `train`, `infer`, `evaluate`, `review` (contact
   sheets), `negatives`, `reallabels`, `resting`, `trajectory`, `calibration`
   (pixels -> metres, `calib/left_front.json`), `pathoverlay` (whole paths drawn on
-  the video), `gcsio`
+  the video), `idcheck` (how doubtful each hop join is), `gcsio`
 - Local tools: `evaluate_tags.py`, `trajectories.py` (tracks -> trajectories on existing
   tags, path views), `path_overlay.py` (overlay video with every firebrand's whole path,
   from existing tags; `--overlay-paths` is the same on a detect/tag job), `tag_tool.py` (hand tagging, runs on the user's laptop: rotated
   boxes fitted to the ember, CSV in the kit's columns), `suggest_negatives.py`, `make_mask.py`,
+  `id_browser.py` (one ID at a time with its whole path, verdicts to
+  `work/idcheck/`; the tool for "is this ID one ember"),
   `run_pipeline.py` (one clip through detect/track, e.g. to check a mask)
 - `tests/`: unit tests, `benchmark.py`, `smoke_train.py` (the smoke job)
 - Legacy, don't use: `cloud/` (old Workbench VM scripts), `notebooks/`
@@ -156,6 +159,27 @@ modules: `pip3 install --user opencv-python-headless scipy pandas`.
   15 px, and were rolled back the same day (finding 15). **Do not trust the synthetic or
   empty-frame eval for field recall; score tags with `evaluate_tags.py` against verified
   tracks before shipping a model.**
+- 2026-12-03: ID checking (finding 16). `id_browser.py` flips through one ID at a time;
+  `firebrand/idcheck.py` scores each hop join. First measurement on the current tags:
+  8.5% of the 1,380 joins attach a falling ember to something that has stopped moving
+  (`min_vertical` has no absolute floor), 16.7% were chosen from more than one candidate.
+  **No join rule was changed** — doing so moves every trajectory number in the project.
+  **The image is now older than `firebrand/trajectory.py`** (a behaviour-preserving
+  `return_candidates` hook): rebuild before the next job, as always.
+  `tests/benchmark.py --saltation` scores identity against synthetic ground truth
+  (finding 17): the joiner rejoins only 28% of bounces at precision 1.00, and the
+  misses are almost all the vertical rule. **Findings 16 and 17 are one parameter
+  failing both ways**: `min_vertical` is a ratio to the ember's own speed, so it is
+  strict on fast shallow bounces and permissive on near-stationary specks. An absolute
+  floor would fix both; measured in finding 18 and left off.
+  `TrajConfig.min_vertical_px` now exists for that experiment (px/frame at 1920,
+  **default 0.0 = off**, nothing moves). Swept (finding 18): a floor beats the ratio on
+  both axes — synthetic join recall 0.28 -> 0.40 at 1.0 px, real impossible joins
+  117 -> 13 — but end to end it changes nothing, because **64% of bounces are never
+  detected on either side**. The ceiling on saltation identity is ground-level
+  detection, not the joiner. **Decided 2026-12-03: left OFF**, so every trajectory
+  number still stands. Turning it on later costs only a local `trajectories.py` rerun
+  (tracks are untouched) plus restating findings 11-13.
 - Negatives: 30-min firebrand-free video `D01_20250107230423` in `negclips/`
   (3 stretches, ~26 s) in `work/negatives.txt`.
 - Open: whether the 11-20 result is the model or the threshold (needs one tag job at the

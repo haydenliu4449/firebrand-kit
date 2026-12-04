@@ -31,6 +31,13 @@ class TrajConfig:
     reverse_frac: float = 0.1   # horizontal velocity may flip by this fraction of speed
     min_vertical: float = 0.2   # a fall and a rise must each move up/down by this share of
                                 # their speed: a near-level ember wobbling by a pixel is no bounce
+    min_vertical_px: float = 0.0  # ...and/or by this many px/frame at 1920 wide. 0 = off.
+    # The two say different things and fail in opposite directions (approach.md 16, 17).
+    # A SHARE of the ember's own speed is strict on fast embers -- it throws out genuine
+    # shallow hops, which is most of saltation -- and generous to slow ones, where half a
+    # pixel of wobble passes as a rebound. An ABSOLUTE floor is the other way round. Both
+    # are applied when both are set; the defaults here are share-only, which is what every
+    # trajectory number in the project so far was produced with.
     land_px: float = 8.0        # px at 1920 wide: end of trajectory to a resting ember
     land_frames: int = 36       # a resting ember first seen up to this many frames later
 
@@ -44,16 +51,30 @@ def _vel(dets, at_end):
     return np.array([(b.x - a.x) / dt, (b.y - a.y) / dt])
 
 
-def hop_pairs(tracks, cfg: TrajConfig, scale=1.0):
+def vertical_ok(v, cfg: TrajConfig, scale=1.0, rising=False):
+    """Is this end of a track moving down (or up, for a rise) enough to be a bounce?"""
+    vy = -v[1] if rising else v[1]
+    if vy <= cfg.min_vertical * float(np.hypot(*v)):
+        return False
+    return vy > cfg.min_vertical_px * scale
+
+
+def hop_pairs(tracks, cfg: TrajConfig, scale=1.0, return_candidates=False):
     """[(i, j, contact)] -- track i's end is a contact and track j its rise. Each end
-    and each start is used once, best match (nearest) first."""
+    and each start is used once, best match (nearest) first.
+
+    With return_candidates, also gives every pair that PASSED the rules, as
+    (distance, i, j, gate), accepted or not. The accepted joins are unchanged by
+    this: it only hands back what was already worked out and thrown away. A join
+    that had five candidates to choose from is a coin flip and one that had a
+    single candidate is not, which is what idcheck.py sorts trajectories by."""
     ends, starts = {}, {}
     for i, t in enumerate(tracks):
         v = _vel(t.dets, True)
-        if v is not None and v[1] > cfg.min_vertical * np.hypot(*v):     # going down
+        if v is not None and vertical_ok(v, cfg, scale):                 # going down
             ends.setdefault(t.dets[-1].frame, []).append(i)
         v = _vel(t.dets, False)
-        if v is not None and -v[1] > cfg.min_vertical * np.hypot(*v):    # going up
+        if v is not None and vertical_ok(v, cfg, scale, rising=True):    # going up
             starts.setdefault(t.dets[0].frame, []).append(i)
     cand = []
     for f, ids in ends.items():
@@ -73,18 +94,19 @@ def hop_pairs(tracks, cfg: TrajConfig, scale=1.0):
                     if va[0] * vb[0] < -cfg.reverse_frac * sa * sb:
                         continue
                     d = float(np.hypot(b.x - a.x, b.y - a.y))
-                    if d > (sa + sb) * g * 0.75 + cfg.near_px * scale:
+                    gate = (sa + sb) * g * 0.75 + cfg.near_px * scale
+                    if d > gate:
                         continue
-                    cand.append((d, i, j))
+                    cand.append((d, i, j, gate))
     used_i, used_j, out = set(), set(), []
-    for d, i, j in sorted(cand):
+    for d, i, j, _gate in sorted(cand):
         if i in used_i or j in used_j:
             continue
         used_i.add(i)
         used_j.add(j)
         a = tracks[i].dets[-1]
         out.append((i, j, (a.frame, a.x, a.y)))
-    return out
+    return (out, cand) if return_candidates else out
 
 
 def build(tracks, resting=None, cfg: TrajConfig | None = None, scale=1.0):
