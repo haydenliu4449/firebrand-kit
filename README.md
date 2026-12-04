@@ -450,6 +450,7 @@ actually visible on a 4K frame:
 python3 id_browser.py --clip clip5                 # the hops, emptiest sky first
 python3 id_browser.py --clip clip5 --sort suspect  # the doubtful joins first
 python3 id_browser.py --clip clip5 --by track      # one unbroken track at a time
+python3 id_browser.py --clip clip5 --whole-frame   # the camera's own view, not zoomed in
 python3 id_browser.py --clip clip5 --export 40     # no window: 40 stills, for Cloud Shell
 ```
 
@@ -462,10 +463,15 @@ including the ones in the bucket whose `detections.csv` never got a
 |---|---|
 | `n` `p` | next / previous ember, `N` `P` for the next one with no verdict |
 | `x` | jump to the next **contact** and zoom in: the join being judged |
+| `0` | zoom to the ember, or the whole frame as the camera saw it |
 | `space` | play this ember through its own frames |
 | `o` | other embers' detections nearby, in grey — what a path that hops between neighbours shows up against |
 | `w` | the whole path, or only as far as the current frame |
 | `1` `2` `3` `4` | good / split / merged / unsure, written at once |
+
+The ember's ID is written beside it in its own colour, and when its whole path is
+only a few pixels on screen — which the unzoomed view nearly always is — a thin ring
+goes round it, so you can still find a 7 px ember in a 4K frame.
 
 The verdicts go to `work/idcheck/<clip>_<by>.csv`. That file is the point of the
 tool: it is the first ground truth the project has about **identity** rather than

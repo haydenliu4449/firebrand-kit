@@ -52,7 +52,7 @@ detection, tracking, negatives or training.
 | pull results | `bash scripts/05-gcs_sync.sh <review\|results\|tags\|logs>` (`tags --video` = big overlays) |
 | upload clips, negclips, masks, negatives.txt, reject.txt | `bash scripts/03-upload_inputs.sh` |
 | score tags against verified tracks | `python3 evaluate_tags.py [--heldout] [--no-sheets]` |
-| check IDs by eye, one ember at a time | `python3 id_browser.py --clip clip5 [--sort suspect] [--export N]` |
+| check IDs by eye, one ember at a time | `python3 id_browser.py --clip clip5 [--sort suspect] [--export N]` (on this Windows checkout add `--work work/baseline`, where the tags are) |
 
 Torch code (`train.py`, `infer.py`, `model.py`) can only run on Batch; the
 `smoke` job (~5 min, ~$0.10) exercises it. If `evaluate_tags.py` lacks

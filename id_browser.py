@@ -5,6 +5,7 @@
     python3 id_browser.py --clip clip5                  # the hop trajectories, clearest first
     python3 id_browser.py --clip clip5 --sort suspect   # the doubtful joins first
     python3 id_browser.py --clip clip5 --by track       # one track at a time, not one ember
+    python3 id_browser.py --clip clip5 --whole-frame    # the camera's own view, not zoomed in
     python3 id_browser.py --clip clip5 --export 40      # no window: 40 stills to work/idcheck/
 
 WHY THIS EXISTS
@@ -19,7 +20,10 @@ faintly so you can see the neighbour it might have jumped to.
 
 ON SCREEN
   * the ember's whole path in its own colour, a dot per frame, cropped and
-    zoomed so a 7 px ember is actually visible on a 4K frame;
+    zoomed so a 7 px ember is actually visible on a 4K frame -- or the whole
+    frame as the camera saw it, with `--whole-frame` or the `0` key;
+  * its ID written beside it, and a ring round it whenever the path is too
+    small on screen to find by eye (which the unzoomed view always is);
   * the green box on the frames it is detected in, a circle where it starts,
     a square where it ends, a cyan ring if it ended at a resting ember;
   * a diamond at each CONTACT -- the join between two tracks, i.e. exactly the
@@ -43,7 +47,8 @@ MOVE                                   JUDGE
   d / .    next frame      a / ,  back
   ] / [    10 frames on / back
   + / =  - zoom     i j k l   pan        VIEW
-  0        fit the ember / whole frame   w   whole path / only what has happened
+  0        zoom to the ember / whole      w   whole path / only what has happened
+           frame as the camera saw it
   s        save this view as a JPG       o   other embers on / off
   ? help   q / Esc  quit                 c   contact markers on / off
 
@@ -282,7 +287,18 @@ def marker(img, xy, kind, col, s, th):
         cv2.circle(img, (x, y), int(s * 1.4), CYAN, th, cv2.LINE_AA)
 
 
-def render_ember(frame, ember, upto=None, others=None, contacts=True, crop=(0, 0), k=1.0):
+def id_label(img, xy, text, col):
+    """The ember's ID written beside it, dark-outlined so it reads over fire glow."""
+    x = int(round(xy[0])) + 11
+    y = int(round(xy[1])) - 9
+    x = max(2, min(x, img.shape[1] - 10 * len(text) - 4))
+    y = max(14, min(y, img.shape[0] - 4))
+    for colour_, th in (((0, 0, 0), 3), (col, 1)):
+        cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour_, th, cv2.LINE_AA)
+
+
+def render_ember(frame, ember, upto=None, others=None, contacts=True, crop=(0, 0), k=1.0,
+                 at_frame=None, label=True):
     """The ember's path drawn on `frame`, which is the crop ALREADY SCALED by k.
 
     Everything is drawn after the scaling, at fixed screen sizes, so that a
@@ -293,7 +309,14 @@ def render_ember(frame, ember, upto=None, others=None, contacts=True, crop=(0, 0
 
     upto: None for the whole path, or a frame number to draw only as far as it.
     others: (n, 5) rows of OTHER embers' detections, put in as grey -- the
-    traffic that a wrong join would have come from."""
+    traffic that a wrong join would have come from.
+    at_frame: where to put the ID and the locator -- the ember's position on
+    that frame, or the nearest it has. label: write the ID beside it.
+
+    When the whole path covers only a few screen pixels, which is what the
+    unzoomed view of a 4K frame gives, a thin ring goes round it: at that size
+    the path itself is a smudge and the picture is useless without a pointer to
+    where the ember actually is."""
     x0, y0 = crop[:2]
 
     def to_screen(xy):
@@ -328,6 +351,16 @@ def render_ember(frame, ember, upto=None, others=None, contacts=True, crop=(0, 0
         if row is not None:
             d = D.Detection(int(upto), *to_screen(row[:2]), row[2] * k, row[3] * k, row[4], 0, 0, 0)
             out = D.draw(out, [d], thickness=1)
+
+    # where the ember is now: the anchor for the ring and the ID
+    j = 0 if at_frame is None else int(np.clip(
+        np.searchsorted(ember.frames, int(at_frame)), 0, len(ember.frames) - 1))
+    here = rows[j, :2]
+    span = max(float(np.ptp(rows[:, 0])), float(np.ptp(rows[:, 1])))
+    if span < 40:
+        cv2.circle(out, (int(round(here[0])), int(round(here[1]))), 20, col, 1, cv2.LINE_AA)
+    if label:
+        id_label(out, here, str(ember.id), col)
     return out
 
 
@@ -354,12 +387,12 @@ def others_near(df, ember, frame, window, by_col):
 class Browser:
     HELP = [
         "n/p ember   N/P unjudged   g go to id   x next contact   space play   d/a frame",
-        "0 fit/whole frame   +/- zoom   ijkl pan   w whole path   o others   c contacts",
+        "0 zoom/whole frame   +/- zoom   ijkl pan   w whole path   o others   c contacts",
         "1 good   2 split (ember is under other ids too)   3 merged (id holds 2+ embers)",
         "4 unsure   u clear   s save jpg   ? help   q quit",
     ]
 
-    def __init__(self, video, df, embers, by, out_csv, view=(1600, 900), pad=60):
+    def __init__(self, video, df, embers, by, out_csv, view=(1600, 900), pad=60, fit=True):
         self.frames = Frames(video)
         self.df, self.by, self.out_csv = df, by, out_csv
         self.by_col = "trajectory_id" if by == "trajectory" else "track_id"
@@ -370,7 +403,7 @@ class Browser:
         self.i = 0
         self.contact_i = -1
         self.f = int(embers[0].frames[0])
-        self.fit = True                  # crop to the ember, or the whole frame
+        self.fit = bool(fit)             # crop to the ember, or the whole frame
         self.zoom = 1.0
         self.centre = None
         self.whole = True                # whole path, or only up to the current frame
@@ -502,7 +535,7 @@ class Browser:
             crop = cv2.resize(crop, None, fx=k, fy=k,
                               interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_NEAREST)
         img = render_ember(crop, self.e, None if self.whole else self.f, oth,
-                           self.contacts, (x0, y0), k)
+                           self.contacts, (x0, y0), k, at_frame=self.f)
         # Always the same size, centred: a window that resizes on every ember is
         # unusable for flipping through hundreds of them.
         canvas = np.zeros((self.view[1], self.view[0], 3), np.uint8)
@@ -634,8 +667,8 @@ def export(video, df, embers, by, out_dir, count, pad=60, box=(1600, 900), max_u
         if abs(k - 1.0) > 1e-3:
             crop = cv2.resize(crop, None, fx=k, fy=k,
                               interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_NEAREST)
-        img = render_ember(crop, e, None, oth, True, (x0, y0), k)
-        img = caption(img,f"{by} {e.id}   frames {e.frames[0]}-{e.frames[-1]}   "
+        img = render_ember(crop, e, None, oth, True, (x0, y0), k, at_frame=mid)
+        img = caption(img, f"{by} {e.id}   frames {e.frames[0]}-{e.frames[-1]}   "
                            f"{e.n_det} det, {len(e.track_ids)} track(s), {e.n_hops} hop(s), "
                            f"crowding {e.crowding:.2f}, risk {e.risk_worst:.2f}")
         p = out_dir / f"{by}_{e.id}.jpg"
@@ -668,6 +701,9 @@ def main():
                     help="no window: write N stills to <work>/idcheck/<clip>/")
     ap.add_argument("--out", default=None, help="verdict CSV (default <work>/idcheck/<clip>_<by>.csv)")
     ap.add_argument("--view", default="1600x900")
+    ap.add_argument("--whole-frame", action="store_true",
+                    help="start on the whole frame as the camera saw it, not zoomed to "
+                         "the ember (the 0 key switches either way)")
     args = ap.parse_args()
 
     work = Path(args.work)
@@ -704,7 +740,8 @@ def main():
         print(f"  wrote {len(made)} still(s) to {work / 'idcheck' / args.clip}/")
         return
     w, _, h = args.view.partition("x")
-    Browser(video, df, chosen, by, out_csv, view=(int(w), int(h))).run()
+    Browser(video, df, chosen, by, out_csv, view=(int(w), int(h)),
+            fit=not args.whole_frame).run()
 
 
 if __name__ == "__main__":
